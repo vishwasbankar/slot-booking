@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import mongoose from "mongoose";
 import Slot from "../models/slot.model";
 import Booking from "../models/Booking.model";
+import User from "../models/User.model";
 
 interface AuthRequest extends Request {
   user?: {
@@ -25,39 +26,73 @@ export const bookSlot = async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(401).json({ success: false, message: "Unauthorized" });
     }
 
     const slotId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!mongoose.Types.ObjectId.isValid(slotId)) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(400).json({ success: false, message: "Invalid slot id" });
     }
 
-    const activeBookingsCount = await Booking.countDocuments({ user: userId, status: "ACTIVE" }).session(session);
-    if (activeBookingsCount >= 2) {
-      await session.abortTransaction();
+    const existingUser = await User.findById(userId).session(session);
+    if (!existingUser) {
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    const existingBooking = await Booking.findOne({ user: userId, slot: slotId, status: "ACTIVE" }).session(session);
+    if (existingBooking) {
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
+      return res.status(409).json({ success: false, message: "You already booked this slot" });
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: userId,
+        activeBookingCount: { $lt: 2 },
+      },
+      {
+        $inc: { activeBookingCount: 1 },
+      },
+      {
+        new: true,
+        session,
+      }
+    );
+
+    if (!updatedUser) {
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(409).json({ success: false, message: "You can hold at most 2 active bookings" });
     }
 
     const slot = await Slot.findById(slotId).session(session);
     if (!slot) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(404).json({ success: false, message: "Slot not found" });
     }
 
     if (slot.availableSeats <= 0 || slot.status === "FULL") {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(409).json({ success: false, message: "Slot is already full" });
     }
 
-    const existingBooking = await Booking.findOne({ user: userId, slot: slotId, status: "ACTIVE" }).session(session);
-    if (existingBooking) {
-      await session.abortTransaction();
-      return res.status(409).json({ success: false, message: "You already booked this slot" });
-    }
-
+    const nextAvailableSeats = slot.availableSeats - 1;
     const updatedSlot = await Slot.findOneAndUpdate(
       {
         _id: slotId,
@@ -65,7 +100,7 @@ export const bookSlot = async (req: AuthRequest, res: Response) => {
       },
       {
         $inc: { availableSeats: -1 },
-        $set: { status: "FULL" },
+        $set: { status: nextAvailableSeats > 0 ? "AVAILABLE" : "FULL" },
       },
       {
         new: true,
@@ -74,17 +109,22 @@ export const bookSlot = async (req: AuthRequest, res: Response) => {
     );
 
     if (!updatedSlot) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(409).json({ success: false, message: "Booking could not be completed" });
     }
 
-    const booking = await Booking.create([
-      {
-        user: userId,
-        slot: slotId,
-        status: "ACTIVE",
-      },
-    ], { session });
+    const booking = await Booking.create(
+      [
+        {
+          user: userId,
+          slot: slotId,
+          status: "ACTIVE",
+        },
+      ],
+      { session }
+    );
 
     await session.commitTransaction();
     return res.status(201).json({
@@ -94,7 +134,9 @@ export const bookSlot = async (req: AuthRequest, res: Response) => {
       slot: updatedSlot,
     });
   } catch (error) {
-    await session.abortTransaction();
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
     return res.status(500).json({ success: false, message: "Failed to book slot", error });
   } finally {
     session.endSession();
@@ -125,46 +167,67 @@ export const cancelBooking = async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.id;
     if (!userId) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(401).json({ success: false, message: "Unauthorized" });
     }
 
     const bookingId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     if (!mongoose.Types.ObjectId.isValid(bookingId)) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(400).json({ success: false, message: "Invalid booking id" });
     }
 
     const booking = await Booking.findById(bookingId).session(session);
     if (!booking) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(404).json({ success: false, message: "Booking not found" });
     }
 
     if (booking.user.toString() !== userId) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(403).json({ success: false, message: "You are not allowed to cancel this booking" });
     }
 
     if (booking.status === "CANCELLED") {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(409).json({ success: false, message: "Booking already cancelled" });
     }
 
     const slot = await Slot.findById(booking.slot).session(session);
     if (!slot) {
-      await session.abortTransaction();
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
       return res.status(404).json({ success: false, message: "Associated slot not found" });
     }
 
     booking.status = "CANCELLED";
     await booking.save({ session });
 
+    const nextAvailableSeats = slot.availableSeats + 1;
     await Slot.findByIdAndUpdate(
       booking.slot,
       {
         $inc: { availableSeats: 1 },
-        $set: { status: "AVAILABLE" },
+        $set: { status: nextAvailableSeats > 0 ? "AVAILABLE" : "FULL" },
+      },
+      { new: true, session }
+    );
+
+    await User.findByIdAndUpdate(
+      userId,
+      {
+        $inc: { activeBookingCount: -1 },
       },
       { new: true, session }
     );
@@ -172,7 +235,9 @@ export const cancelBooking = async (req: AuthRequest, res: Response) => {
     await session.commitTransaction();
     return res.status(200).json({ success: true, message: "Booking cancelled successfully" });
   } catch (error) {
-    await session.abortTransaction();
+    if (session.inTransaction()) {
+      await session.abortTransaction();
+    }
     return res.status(500).json({ success: false, message: "Failed to cancel booking", error });
   } finally {
     session.endSession();

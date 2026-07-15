@@ -4,6 +4,7 @@ export interface IUser extends Document {
   name: string;
   email: string;
   password: string;
+  activeBookingCount: number;
 }
 
 const userSchema = new Schema<IUser>(
@@ -26,6 +27,12 @@ const userSchema = new Schema<IUser>(
       type: String,
       required: true,
       minlength: 6,
+    },
+
+    activeBookingCount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
   },
   {

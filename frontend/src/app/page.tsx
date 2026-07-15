@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type Slot = {
   _id: string;
@@ -22,6 +22,8 @@ type AuthPayload = {
   user?: { name?: string; email?: string };
 };
 
+type MessageTone = "info" | "success" | "error";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
 
 export default function Home() {
@@ -32,24 +34,37 @@ export default function Home() {
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [messageTone, setMessageTone] = useState<MessageTone>("info");
+  const [pendingBookingIds, setPendingBookingIds] = useState<string[]>([]);
+  const pendingBookingIdsRef = useRef<string[]>([]);
 
   const loadSlots = async () => {
-    const res = await fetch(`${API_URL}/slots`);
-    const data = await res.json();
-    if (data.success) {
-      setSlots(data.slots || []);
+    try {
+      const res = await fetch(`${API_URL}/slots`);
+      const data = await res.json();
+      if (data.success) {
+        setSlots(data.slots || []);
+      }
+    } catch {
+      setMessage("Unable to refresh slots right now.");
+      setMessageTone("error");
     }
   };
 
   const loadBookings = async () => {
     const token = auth.token;
     if (!token) return;
-    const res = await fetch(`${API_URL}/slots/me/bookings`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    if (data.success) {
-      setBookings(data.bookings || []);
+    try {
+      const res = await fetch(`${API_URL}/slots/me/bookings`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (data.success) {
+        setBookings(data.bookings || []);
+      }
+    } catch {
+      setMessage("Unable to refresh bookings right now.");
+      setMessageTone("error");
     }
   };
 
@@ -65,6 +80,7 @@ export default function Home() {
     event.preventDefault();
     setLoading(true);
     setMessage(null);
+    setMessageTone("info");
 
     const endpoint = mode === "login" ? "/auth/login" : "/auth/register";
     const res = await fetch(`${API_URL}${endpoint}`, {
@@ -76,47 +92,83 @@ export default function Home() {
     setLoading(false);
     if (!data.success) {
       setMessage(data.message || "Unable to continue");
+      setMessageTone("error");
       return;
     }
 
     setAuth({ token: data.token, user: data.user });
     setMessage(mode === "login" ? "Welcome back" : "Account created");
+    setMessageTone("success");
     setForm({ name: "", email: "", password: "" });
   };
 
   const bookSlot = async (slotId: string) => {
     if (!auth.token) return;
+    if (pendingBookingIdsRef.current.includes(slotId)) return;
+
+    pendingBookingIdsRef.current = [...pendingBookingIdsRef.current, slotId];
+    setPendingBookingIds([...pendingBookingIdsRef.current]);
     setLoading(true);
-    const res = await fetch(`${API_URL}/slots/${slotId}/book`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${auth.token}` },
-    });
-    const data = await res.json();
-    setLoading(false);
-    setMessage(data.message || "Booking updated");
-    if (data.success) {
-      await loadSlots();
-      await loadBookings();
+    setMessage(null);
+    setMessageTone("info");
+
+    try {
+      const res = await fetch(`${API_URL}/slots/${slotId}/book`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      const data = await res.json();
+      setMessage(data.message || "Booking updated");
+      setMessageTone(data.success ? "success" : "error");
+      if (data.success) {
+        await loadSlots();
+        await loadBookings();
+      }
+    } catch {
+      setMessage("Unable to complete the booking.");
+      setMessageTone("error");
+    } finally {
+      pendingBookingIdsRef.current = pendingBookingIdsRef.current.filter((id) => id !== slotId);
+      setPendingBookingIds([...pendingBookingIdsRef.current]);
+      setLoading(false);
     }
   };
 
   const cancelBooking = async (bookingId: string) => {
     if (!auth.token) return;
+    if (loading) return;
+
     setLoading(true);
-    const res = await fetch(`${API_URL}/bookings/${bookingId}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${auth.token}` },
-    });
-    const data = await res.json();
-    setLoading(false);
-    setMessage(data.message || "Booking cancelled");
-    if (data.success) {
-      await loadSlots();
-      await loadBookings();
+    setMessage(null);
+    setMessageTone("info");
+    try {
+      const res = await fetch(`${API_URL}/bookings/${bookingId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      const data = await res.json();
+      setMessage(data.message || "Booking cancelled");
+      setMessageTone(data.success ? "success" : "error");
+      if (data.success) {
+        await loadSlots();
+        await loadBookings();
+      }
+    } catch {
+      setMessage("Unable to cancel the booking.");
+      setMessageTone("error");
+    } finally {
+      setLoading(false);
     }
   };
 
   const isLoggedIn = useMemo(() => Boolean(auth.token), [auth.token]);
+
+  const bannerClassName =
+    messageTone === "success"
+      ? "rounded-xl bg-emerald-600 px-4 py-3 text-sm text-white"
+      : messageTone === "error"
+        ? "rounded-xl bg-rose-600 px-4 py-3 text-sm text-white"
+        : "rounded-xl bg-slate-900 px-4 py-3 text-sm text-white";
 
   return (
     <main className="min-h-screen bg-slate-100 p-6 text-slate-900">
@@ -136,7 +188,7 @@ export default function Home() {
           )}
         </header>
 
-        {message ? <div className="rounded-xl bg-slate-900 px-4 py-3 text-sm text-white">{message}</div> : null}
+        {message ? <div className={bannerClassName}>{message}</div> : null}
 
         <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
           {!isLoggedIn ? (
@@ -159,19 +211,25 @@ export default function Home() {
                 <h2 className="text-lg font-semibold">Available slots</h2>
                 <span className="text-sm text-slate-500">{slots.length} total</span>
               </div>
-              <div className="grid gap-3">
-                {slots.map((slot) => (
-                  <div key={slot._id} className="flex flex-wrap items-center justify-between rounded-xl border border-slate-200 p-3">
-                    <div>
-                      <p className="font-medium">{slot.date} · {slot.startTime} - {slot.endTime}</p>
-                      <p className="text-sm text-slate-500">Capacity {slot.capacity} · Remaining {slot.availableSeats}</p>
-                    </div>
-                    <button disabled={slot.availableSeats <= 0 || !isLoggedIn} className="rounded-full bg-emerald-600 px-4 py-2 text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={() => void bookSlot(slot._id)}>
-                      {slot.availableSeats <= 0 ? "Full" : "Book"}
-                    </button>
-                  </div>
-                ))}
-              </div>
+              {slots.length === 0 ? <p className="text-slate-500">No slots available right now.</p> : (
+                <div className="grid gap-3">
+                  {slots.map((slot) => {
+                    const isPending = pendingBookingIds.includes(slot._id);
+                    const disabled = slot.availableSeats <= 0 || !isLoggedIn || isPending || loading;
+                    return (
+                      <div key={slot._id} className="flex flex-wrap items-center justify-between rounded-xl border border-slate-200 p-3">
+                        <div>
+                          <p className="font-medium">{slot.date} · {slot.startTime} - {slot.endTime}</p>
+                          <p className="text-sm text-slate-500">Capacity {slot.capacity} · Remaining {slot.availableSeats}</p>
+                        </div>
+                        <button disabled={disabled} className="rounded-full bg-emerald-600 px-4 py-2 text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={() => void bookSlot(slot._id)}>
+                          {isPending ? "Working..." : slot.availableSeats <= 0 ? "Full" : "Book"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl bg-white p-5 shadow">
@@ -184,7 +242,7 @@ export default function Home() {
                         <p className="font-medium">{booking.slot?.date} · {booking.slot?.startTime} - {booking.slot?.endTime}</p>
                         <p className="text-sm text-slate-500">Remaining seats: {booking.slot?.availableSeats}</p>
                       </div>
-                      <button className="rounded-full bg-rose-600 px-4 py-2 text-white" onClick={() => void cancelBooking(booking._id)}>Cancel</button>
+                      <button className="rounded-full bg-rose-600 px-4 py-2 text-white disabled:cursor-not-allowed disabled:bg-slate-300" disabled={loading} onClick={() => void cancelBooking(booking._id)}>Cancel</button>
                     </div>
                   ))}
                 </div>
