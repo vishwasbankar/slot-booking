@@ -1,65 +1,198 @@
-import Image from "next/image";
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+type Slot = {
+  _id: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  availableSeats: number;
+  status: string;
+};
+
+type Booking = {
+  _id: string;
+  slot: Slot;
+};
+
+type AuthPayload = {
+  token?: string;
+  user?: { name?: string; email?: string };
+};
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
 
 export default function Home() {
+  const [auth, setAuth] = useState<AuthPayload>({});
+  const [slots, setSlots] = useState<Slot[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const loadSlots = async () => {
+    const res = await fetch(`${API_URL}/slots`);
+    const data = await res.json();
+    if (data.success) {
+      setSlots(data.slots || []);
+    }
+  };
+
+  const loadBookings = async () => {
+    const token = auth.token;
+    if (!token) return;
+    const res = await fetch(`${API_URL}/slots/me/bookings`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    if (data.success) {
+      setBookings(data.bookings || []);
+    }
+  };
+
+  useEffect(() => {
+    void loadSlots();
+  }, []);
+
+  useEffect(() => {
+    void loadBookings();
+  }, [auth.token]);
+
+  const submitAuth = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setLoading(true);
+    setMessage(null);
+
+    const endpoint = mode === "login" ? "/auth/login" : "/auth/register";
+    const res = await fetch(`${API_URL}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(form),
+    });
+    const data = await res.json();
+    setLoading(false);
+    if (!data.success) {
+      setMessage(data.message || "Unable to continue");
+      return;
+    }
+
+    setAuth({ token: data.token, user: data.user });
+    setMessage(mode === "login" ? "Welcome back" : "Account created");
+    setForm({ name: "", email: "", password: "" });
+  };
+
+  const bookSlot = async (slotId: string) => {
+    if (!auth.token) return;
+    setLoading(true);
+    const res = await fetch(`${API_URL}/slots/${slotId}/book`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    const data = await res.json();
+    setLoading(false);
+    setMessage(data.message || "Booking updated");
+    if (data.success) {
+      await loadSlots();
+      await loadBookings();
+    }
+  };
+
+  const cancelBooking = async (bookingId: string) => {
+    if (!auth.token) return;
+    setLoading(true);
+    const res = await fetch(`${API_URL}/bookings/${bookingId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    const data = await res.json();
+    setLoading(false);
+    setMessage(data.message || "Booking cancelled");
+    if (data.success) {
+      await loadSlots();
+      await loadBookings();
+    }
+  };
+
+  const isLoggedIn = useMemo(() => Boolean(auth.token), [auth.token]);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <main className="min-h-screen bg-slate-100 p-6 text-slate-900">
+      <div className="mx-auto flex max-w-6xl flex-col gap-6">
+        <header className="flex flex-wrap items-center justify-between rounded-2xl bg-white p-4 shadow">
+          <div>
+            <p className="text-sm text-slate-500">Slot Booking System</p>
+            <h1 className="text-2xl font-semibold">Secure booking for limited-capacity slots</h1>
+          </div>
+          {!isLoggedIn ? (
+            <div className="flex gap-2">
+              <button className={`rounded-full px-4 py-2 ${mode === "login" ? "bg-slate-900 text-white" : "bg-slate-100"}`} onClick={() => setMode("login")}>Login</button>
+              <button className={`rounded-full px-4 py-2 ${mode === "register" ? "bg-slate-900 text-white" : "bg-slate-100"}`} onClick={() => setMode("register")}>Register</button>
+            </div>
+          ) : (
+            <button className="rounded-full bg-slate-900 px-4 py-2 text-white" onClick={() => setAuth({})}>Logout</button>
+          )}
+        </header>
+
+        {message ? <div className="rounded-xl bg-slate-900 px-4 py-3 text-sm text-white">{message}</div> : null}
+
+        <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+          {!isLoggedIn ? (
+            <section className="rounded-2xl bg-white p-5 shadow">
+              <h2 className="mb-4 text-lg font-semibold">{mode === "login" ? "Login" : "Register"}</h2>
+              <form className="flex flex-col gap-3" onSubmit={submitAuth}>
+                {mode === "register" ? (
+                  <input className="rounded border px-3 py-2" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+                ) : null}
+                <input className="rounded border px-3 py-2" placeholder="Email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                <input className="rounded border px-3 py-2" placeholder="Password" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                <button className="rounded bg-slate-900 px-3 py-2 text-white" disabled={loading}>{loading ? "Working..." : mode === "login" ? "Login" : "Create account"}</button>
+              </form>
+            </section>
+          ) : null}
+
+          <section className="flex flex-col gap-6">
+            <div className="rounded-2xl bg-white p-5 shadow">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Available slots</h2>
+                <span className="text-sm text-slate-500">{slots.length} total</span>
+              </div>
+              <div className="grid gap-3">
+                {slots.map((slot) => (
+                  <div key={slot._id} className="flex flex-wrap items-center justify-between rounded-xl border border-slate-200 p-3">
+                    <div>
+                      <p className="font-medium">{slot.date} · {slot.startTime} - {slot.endTime}</p>
+                      <p className="text-sm text-slate-500">Capacity {slot.capacity} · Remaining {slot.availableSeats}</p>
+                    </div>
+                    <button disabled={slot.availableSeats <= 0 || !isLoggedIn} className="rounded-full bg-emerald-600 px-4 py-2 text-white disabled:cursor-not-allowed disabled:bg-slate-300" onClick={() => void bookSlot(slot._id)}>
+                      {slot.availableSeats <= 0 ? "Full" : "Book"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow">
+              <h2 className="mb-4 text-lg font-semibold">My bookings</h2>
+              {bookings.length === 0 ? <p className="text-slate-500">No active bookings yet.</p> : (
+                <div className="grid gap-3">
+                  {bookings.map((booking) => (
+                    <div key={booking._id} className="flex flex-wrap items-center justify-between rounded-xl border border-slate-200 p-3">
+                      <div>
+                        <p className="font-medium">{booking.slot?.date} · {booking.slot?.startTime} - {booking.slot?.endTime}</p>
+                        <p className="text-sm text-slate-500">Remaining seats: {booking.slot?.availableSeats}</p>
+                      </div>
+                      <button className="rounded-full bg-rose-600 px-4 py-2 text-white" onClick={() => void cancelBooking(booking._id)}>Cancel</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }
